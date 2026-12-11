@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 
 import httpx
 import pydash
-import pyotp
+from pyotp.totp import TOTP
 
 from app.modules.indexer_definitions.exceptions import (
     AuthenticationException,
@@ -223,7 +223,7 @@ class BaseIndexerDefinition(ABC):
         totp_code: str | None = None
         if credential.totp_secret:
             try:
-                totp_code = pyotp.TOTP(credential.totp_secret).now()
+                totp_code = TOTP(credential.totp_secret).now()
             except Exception:
                 raise AuthenticationException(
                     "Érvénytelen 2FA titkos kulcs (TOTP) formátum."
