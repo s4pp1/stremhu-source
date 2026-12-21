@@ -22,6 +22,7 @@ from app.modules.indexer_definitions.schemas.internal import IndexerDefinitionLo
 from app.modules.indexer_definitions.service import IndexerDefinitionsService
 from app.modules.indexers.schemas.internal import (
     DownloadedTorrentFile,
+    IndexerCredentialsUpdate,
     IndexerLogin,
     IndexerTorrent,
 )
@@ -89,33 +90,46 @@ class IndexersService:
     async def update_credentials(
         self,
         indexer_id: str,
-        payload: IndexerDefinitionLogin,
+        payload: IndexerCredentialsUpdate,
     ) -> IndexerAccountModel:
         """
         Egy meglévő indexer fiók belépési adatainak cseréje.
 
         Az új adatokkal előbb bejelentkezik, és csak sikeres bejelentkezés után
         menti azokat, így a fiók, a beállításai és a torrentjei megmaradnak.
+        Sikertelen bejelentkezésnél a korábbi session cookie-k visszaállnak
+        (hálózati kérés nélkül).
         """
         indexer_definition = self._indexer_definitions_service.get_by_id(indexer_id)
         await asyncio.to_thread(self._indexer_accounts_service.get_by_id, indexer_id)
 
-        try:
-            await self._login_indexer_definition(indexer_definition, payload)
-        except HTTPException:
-            await self._restore_indexer_session(indexer_definition)
-            raise
-
-        return await asyncio.to_thread(
-            self._indexer_accounts_service.update_credentials,
-            indexer_id,
-            IndexerAccountCredentialsUpdate(
-                username=payload.username,
-                password=payload.password,
-                totp_secret=payload.totp_secret,
-                cookies=indexer_definition.cookies,
-            ),
+        credential = IndexerDefinitionLogin(
+            username=payload.username,
+            password=payload.password,
+            totp_secret=payload.totp_secret,
         )
+
+        # A próbabejelentkezés és a mentés alatt a párhuzamos kérések nem
+        # jelentkezhetnek be újra a még tárolt régi adatokkal.
+        async with indexer_definition.exclusive_login():
+            previous_cookies = indexer_definition.cookies
+
+            try:
+                await self._login_indexer_definition(indexer_definition, credential)
+            except HTTPException:
+                indexer_definition.restore_cookies(previous_cookies)
+                raise
+
+            return await asyncio.to_thread(
+                self._indexer_accounts_service.update_credentials,
+                indexer_id,
+                IndexerAccountCredentialsUpdate(
+                    username=credential.username,
+                    password=credential.password,
+                    totp_secret=credential.totp_secret,
+                    cookies=indexer_definition.cookies,
+                ),
+            )
 
     async def _login_indexer_definition(
         self,
@@ -144,19 +158,6 @@ class IndexersService:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Bejelentkezés közben hiba történt, próbáld újra!",
-            )
-
-    async def _restore_indexer_session(
-        self,
-        indexer_definition: BaseIndexerDefinition,
-    ) -> None:
-        # Sikertelen próbabejelentkezés után a kliens session-je az új
-        # (hibás) adatokkal maradna, ezért a tárolt adatokkal visszaállítjuk.
-        try:
-            await indexer_definition.login()
-        except Exception as e:
-            logger.warning(
-                f"{indexer_definition.name} session visszaállítása sikertelen: {e}"
             )
 
     async def update(

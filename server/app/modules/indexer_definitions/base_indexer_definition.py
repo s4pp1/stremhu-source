@@ -1,6 +1,8 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import httpx
 import pydash
@@ -107,6 +109,16 @@ class BaseIndexerDefinition(ABC):
     def cookies(self) -> dict[str, str]:
         """A kliens jelenlegi session cookie-jai."""
         return dict(self._client.cookies)
+
+    def restore_cookies(self, cookies: dict[str, str]) -> None:
+        """
+        Visszaállítja a kliens session cookie-jait egy korábban mentett állapotra.
+
+        Hálózati kérést nem indít, így pl. egy sikertelen próbabejelentkezés után
+        pontosan az előző session áll vissza.
+        """
+        self._client.cookies.clear()
+        self._client.cookies.update(cookies)
 
     @property
     def max_concurrent(self) -> int:
@@ -308,6 +320,35 @@ class BaseIndexerDefinition(ABC):
             error_msg = f"{self.name} nem érhető el vagy megváltozott a struktúrája."
             self.logger.exception(error_msg)
             raise IndexerDefinitionException(error_msg) from e
+
+    @asynccontextmanager
+    async def exclusive_login(self) -> AsyncIterator[None]:
+        """
+        Kizárólagos bejelentkezési blokk (pl. belépési adatok cseréjéhez).
+
+        Megvárja a folyamatban lévő újra-bejelentkezést, majd a blokk végéig
+        foglalja a `_login_in_progress` helyet. Így a közben `AuthSessionError`-t
+        kapó kérések nem jelentkeznek be a (még) tárolt régi adatokkal, hanem
+        megvárják a blokk végét, és az akkori session-nel próbálkoznak újra.
+        """
+        while self._login_in_progress is not None:
+            try:
+                await self._login_in_progress
+            except Exception:
+                # A futó relogin hibája a saját hívóját érinti, itt csak a
+                # befejeződésére várunk.
+                pass
+
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._login_in_progress = future
+
+        try:
+            yield
+        finally:
+            # A várakozók a blokk eredményétől függetlenül az aktuális
+            # session-nel ismétlik meg a kérést, ezért mindig sikerrel zárjuk.
+            future.set_result(None)
+            self._login_in_progress = None
 
     async def relogin(self) -> None:
         """

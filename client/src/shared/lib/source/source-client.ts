@@ -106,6 +106,7 @@ export interface IndexerResponse {
   indexerId: string
   indexerDefinition: IndexerDefinitionResponse
   username: string
+  hasTotp: boolean
   downloadFullTorrent: boolean
   hitAndRun: boolean | null
   keepSeedSeconds: number | null

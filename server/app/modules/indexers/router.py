@@ -7,7 +7,6 @@ from app.modules.indexer_accounts.dependencies import get_indexer_accounts_servi
 from app.modules.indexer_accounts.service import IndexerAccountsService
 from app.modules.indexer_definitions.dependencies import get_indexer_definitions_service
 from app.modules.indexer_definitions.schemas.api import IndexerDefinitionResponse
-from app.modules.indexer_definitions.schemas.internal import IndexerDefinitionLogin
 from app.modules.indexer_definitions.service import IndexerDefinitionsService
 from app.modules.indexers.dependencies import get_indexers_service
 from app.modules.indexers.schemas.api import (
@@ -16,7 +15,10 @@ from app.modules.indexers.schemas.api import (
     IndexerResponse,
     IndexerUpdateRequest,
 )
-from app.modules.indexers.schemas.internal import IndexerLogin
+from app.modules.indexers.schemas.internal import (
+    IndexerCredentialsUpdate,
+    IndexerLogin,
+)
 from app.modules.indexers.service import IndexersService
 from app.modules.roles.constants import UserRoleKey
 from app.modules.users.models import UserModel
@@ -113,7 +115,7 @@ async def update_credentials(
     """Indexer fiók belépési adatainak módosítása (újra-bejelentkezéssel)."""
     return await indexers_service.update_credentials(
         indexer_id,
-        IndexerDefinitionLogin(
+        IndexerCredentialsUpdate(
             username=payload.username,
             password=payload.password,
             totp_secret=payload.totp_secret,

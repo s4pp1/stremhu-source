@@ -11,6 +11,10 @@ class IndexerLogin(IndexerDefinitionLogin):
     indexer_id: str
 
 
+class IndexerCredentialsUpdate(IndexerDefinitionLogin):
+    pass
+
+
 class IndexerTorrent(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 

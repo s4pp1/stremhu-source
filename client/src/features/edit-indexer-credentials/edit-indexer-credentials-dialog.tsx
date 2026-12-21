@@ -1,9 +1,16 @@
+import { TriangleAlertIcon } from 'lucide-react'
 import type { MouseEventHandler, SubmitEventHandler } from 'react'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { useConfirmDialog } from '@/features/confirm/use-confirm-dialog'
 import type { OpenedDialog } from '@/routes/-features/dialogs/dialogs-store'
 import { useDialogsStore } from '@/routes/-features/dialogs/dialogs-store'
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from '@/shared/components/ui/alert'
 import { Checkbox } from '@/shared/components/ui/checkbox'
 import {
   Dialog,
@@ -45,6 +52,10 @@ export function EditIndexerCredentialsDialog(
   const { supportsTotp } = indexer.indexerDefinition
 
   const dialogsStore = useDialogsStore()
+  const confirmDialog = useConfirmDialog()
+
+  const isUsernameChanged = (username: string) =>
+    username.trim() !== indexer.username
 
   const { mutateAsync: updateCredentials } = useIndexerUpdateCredentials(
     indexer.indexerId,
@@ -54,16 +65,27 @@ export function EditIndexerCredentialsDialog(
     defaultValues: {
       username: indexer.username,
       password: '',
-      useTotp: false,
+      useTotp: supportsTotp && indexer.hasTotp,
       totpSecret: '',
     },
     validators: {
       onChange: schema,
     },
     onSubmit: async ({ value }) => {
+      if (isUsernameChanged(value.username)) {
+        const confirmed = await confirmDialog.confirm({
+          title: 'Biztosan másik fiókra váltasz?',
+          description: `A(z) ${indexer.indexerDefinition.name} fiók felhasználóneve „${indexer.username}” helyett „${value.username.trim()}” lesz. A Hit 'n' Run takarítás ezután az új fiók listája alapján dönt, így a régi fiók teljesítetlen H&R torrentjei törlődhetnek, a már letöltött .torrent fájlokban pedig a régi passkey marad.`,
+          confirmText: 'Váltás',
+          cancelText: 'Mégsem',
+        })
+
+        if (!confirmed) return
+      }
+
       try {
         await updateCredentials({
-          username: value.username,
+          username: value.username.trim(),
           password: value.password,
           totpSecret:
             supportsTotp && value.useTotp && value.totpSecret.trim()
@@ -110,9 +132,9 @@ export function EditIndexerCredentialsDialog(
                 {indexer.indexerDefinition.name} belépési adatai
               </DialogTitle>
               <DialogDescription>
-                Az új adatokkal újra bejelentkezünk a torrent oldalra, és csak
-                sikeres bejelentkezés után mentjük őket. A fiók beállításai és a
-                futó torrentek megmaradnak.
+                Pl. jelszócsere után. Az új adatokkal újra bejelentkezünk a
+                torrent oldalra, és csak sikeres bejelentkezés után mentjük
+                őket. A fiók beállításai és a futó torrentek megmaradnak.
               </DialogDescription>
             </DialogHeader>
             <form.AppField
@@ -121,6 +143,23 @@ export function EditIndexerCredentialsDialog(
                 <field.AppTextField label="Felhasználónév" />
               )}
             />
+            <form.Subscribe selector={(state) => state.values.username}>
+              {(username) =>
+                isUsernameChanged(username) && (
+                  <Alert variant="destructive">
+                    <TriangleAlertIcon />
+                    <AlertTitle>Másik fiókra váltás</AlertTitle>
+                    <AlertDescription>
+                      A felhasználónév cseréjével másik fiókra váltasz. A H&R
+                      takarítás ezután az új fiók szerint dönt, így a régi fiók
+                      teljesítetlen H&R torrentjei törlődhetnek. Ugyanazon fiók
+                      jelszavának cseréjéhez hagyd változatlanul a
+                      felhasználónevet.
+                    </AlertDescription>
+                  </Alert>
+                )
+              }
+            </form.Subscribe>
             <form.AppField
               name="password"
               children={(field) => (

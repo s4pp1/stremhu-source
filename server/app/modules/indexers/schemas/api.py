@@ -17,6 +17,7 @@ class IndexerResponse(BaseModel):
     indexer_id: str
     indexer_definition: IndexerDefinitionResponse
     username: str
+    has_totp: bool
     download_full_torrent: bool
     hit_and_run: bool | None
     keep_seed_seconds: int | None
