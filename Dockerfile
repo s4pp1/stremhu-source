@@ -41,4 +41,8 @@ ENV SSL_CERT_DIR=/etc/ssl/certs
 EXPOSE 7070/tcp
 EXPOSE 6881/tcp 6881/udp
 
+# The start period covers migrations and certificate setup on boot
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+  CMD ["python", "-m", "app.healthcheck"]
+
 CMD ["python", "-m", "app.run"]
