@@ -3,6 +3,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 import httpx
 import pydash
@@ -27,6 +28,11 @@ from app.modules.indexer_definitions.schemas.internal import (
 )
 
 _TORRENTS_LIMIT = 300
+
+# Igaz, ha az aktuális task épp bejelentkezést hajt végre. Az ilyenkor indított
+# kérések nem indíthatnak újra-bejelentkezést, mert önmagukra várnának.
+_login_running: ContextVar[bool] = ContextVar("login_running", default=False)
+
 _DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -56,6 +62,13 @@ class IndexerClient(httpx.AsyncClient):
         auth_error = self._definition._detect_authentication_error(response)
 
         match auth_error:
+            case AuthSessionError() if _login_running.get():
+                # A bejelentkező űrlap lekérése a login része, de ha az adatok
+                # elküldése után is a login oldalon vagyunk, a belépés sikertelen.
+                if method.upper() != "GET":
+                    raise AuthenticationException(
+                        f"Sikertelen bejelentkezés a(z) {self._definition.name} fiókba."
+                    )
             case AuthSessionError():
                 # Újra-bejelentkezés (a cookie-k frissülnek a kliensben)
                 await self._definition.relogin()
@@ -109,16 +122,6 @@ class BaseIndexerDefinition(ABC):
     def cookies(self) -> dict[str, str]:
         """A kliens jelenlegi session cookie-jai."""
         return dict(self._client.cookies)
-
-    def restore_cookies(self, cookies: dict[str, str]) -> None:
-        """
-        Visszaállítja a kliens session cookie-jait egy korábban mentett állapotra.
-
-        Hálózati kérést nem indít, így pl. egy sikertelen próbabejelentkezés után
-        pontosan az előző session áll vissza.
-        """
-        self._client.cookies.clear()
-        self._client.cookies.update(cookies)
 
     @property
     def max_concurrent(self) -> int:
@@ -241,13 +244,17 @@ class BaseIndexerDefinition(ABC):
                     "Érvénytelen 2FA titkos kulcs (TOTP) formátum."
                 )
 
-        await self._login(
-            IndexerDefinitionLoginPayload(
-                username=credential.username,
-                password=credential.password,
-                totp_code=totp_code,
+        login_token = _login_running.set(True)
+        try:
+            await self._login(
+                IndexerDefinitionLoginPayload(
+                    username=credential.username,
+                    password=credential.password,
+                    totp_code=totp_code,
+                )
             )
-        )
+        finally:
+            _login_running.reset(login_token)
 
         if not is_first_login and self._indexer_account_storage:
             try:
@@ -330,20 +337,29 @@ class BaseIndexerDefinition(ABC):
         foglalja a `_login_in_progress` helyet. Így a közben `AuthSessionError`-t
         kapó kérések nem jelentkeznek be a (még) tárolt régi adatokkal, hanem
         megvárják a blokk végét, és az akkori session-nel próbálkoznak újra.
+
+        Ha a blokk bármilyen okból megszakad (hibás adatok, sikertelen mentés,
+        megszakított kérés), hálózati kérés nélkül visszaáll az előző session.
         """
         while self._login_in_progress is not None:
-            try:
-                await self._login_in_progress
-            except Exception:
-                # A futó relogin hibája a saját hívóját érinti, itt csak a
-                # befejeződésére várunk.
-                pass
+            # Csak a befejeződésére várunk: a futó relogin hibája a saját hívóját
+            # érinti, a mi megszakításunk pedig nem szakíthatja meg a közös future-t.
+            await asyncio.wait({self._login_in_progress})
 
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._login_in_progress = future
 
+        # A teljes cookie objektumokat mentjük: a név-érték párokban elveszne a
+        # domain, és azonos nevű cookie-knál a dict-té alakítás hibát is dobna.
+        previous_cookies = list(self._client.cookies.jar)
+
         try:
             yield
+        except BaseException:
+            self._client.cookies.clear()
+            for cookie in previous_cookies:
+                self._client.cookies.jar.set_cookie(cookie)
+            raise
         finally:
             # A várakozók a blokk eredményétől függetlenül az aktuális
             # session-nel ismétlik meg a kérést, ezért mindig sikerrel zárjuk.
@@ -358,19 +374,29 @@ class BaseIndexerDefinition(ABC):
         csak egyszer fut le a bejelentkezés, a többi kérés megvárja azt.
         """
         if self._login_in_progress is not None:
-            await self._login_in_progress
+            # A shield nélkül egy várakozó megszakítása (pl. keresési időtúllépés)
+            # a közös future-t is megszakítaná.
+            await asyncio.shield(self._login_in_progress)
             return
 
-        loop = asyncio.get_running_loop()
-        self._login_in_progress = loop.create_future()
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._login_in_progress = future
 
         try:
             self.logger.info(f"🔄 {self.name} session frissítése.")
             await self.login()
-            self._login_in_progress.set_result(None)
-        except Exception as e:
-            if not self._login_in_progress.done():
-                self._login_in_progress.set_exception(e)
+            future.set_result(None)
+        except BaseException as e:
+            # Megszakításkor is le kell zárni, különben a várakozók beragadnának.
+            future.set_exception(
+                e
+                if isinstance(e, Exception)
+                else AuthenticationOtherException(
+                    f"A(z) {self.name} bejelentkezés megszakadt, próbáld újra!"
+                )
+            )
+            # Várakozó nélkül se kerüljön "never retrieved" hiba a naplóba.
+            future.exception()
             raise
         finally:
             self._login_in_progress = None

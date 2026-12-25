@@ -110,15 +110,10 @@ class IndexersService:
         )
 
         # A próbabejelentkezés és a mentés alatt a párhuzamos kérések nem
-        # jelentkezhetnek be újra a még tárolt régi adatokkal.
+        # jelentkezhetnek be újra a még tárolt régi adatokkal. Hiba esetén a
+        # blokk az előző session cookie-kat is visszaállítja.
         async with indexer_definition.exclusive_login():
-            previous_cookies = indexer_definition.cookies
-
-            try:
-                await self._login_indexer_definition(indexer_definition, credential)
-            except HTTPException:
-                indexer_definition.restore_cookies(previous_cookies)
-                raise
+            await self._login_indexer_definition(indexer_definition, credential)
 
             return await asyncio.to_thread(
                 self._indexer_accounts_service.update_credentials,

@@ -16,7 +16,13 @@ from app.modules.indexer_accounts.service import IndexerAccountsService
 from app.modules.indexer_definitions.base_indexer_definition import (
     BaseIndexerDefinition,
 )
-from app.modules.indexer_definitions.exceptions import AuthenticationException
+from app.modules.indexer_definitions.exceptions import (
+    AuthenticationException,
+    AuthenticationOtherException,
+)
+from app.modules.indexer_definitions.integrations.filelist import (
+    FilelistIndexerDefinition,
+)
 from app.modules.indexer_definitions.schemas.internal import (
     AuthError,
     IndexerDefinitionFindTorrentsResult,
@@ -332,5 +338,150 @@ def test_credentials_update_waits_for_running_relogin(session_factory):
             "good-password",
         ]
         assert load_account(session_factory).password == "good-password"
+
+    asyncio.run(scenario())
+
+
+def test_failed_save_restores_cookies(session_factory, monkeypatch):
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(session_factory))
+        service, db = make_service(session_factory, definition)
+
+        def fail(*_: Any) -> None:
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(
+            service._indexer_accounts_service, "update_credentials", fail
+        )
+
+        with pytest.raises(RuntimeError):
+            await service.update_credentials(
+                INDEXER_ID,
+                IndexerCredentialsUpdate(username="old-user", password="good-password"),
+            )
+        db.close()
+
+        assert definition.cookies == OLD_COOKIES
+        assert definition._login_in_progress is None
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_update_restores_cookies(session_factory):
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(session_factory))
+        definition.login_gate = asyncio.Event()
+        service, db = make_service(session_factory, definition)
+
+        update_task = asyncio.create_task(
+            service.update_credentials(
+                INDEXER_ID,
+                IndexerCredentialsUpdate(username="old-user", password="good-password"),
+            )
+        )
+        await definition.login_started.wait()
+        update_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await update_task
+        db.close()
+
+        assert definition.cookies == OLD_COOKIES
+        assert definition._login_in_progress is None
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_waiter_does_not_break_credentials_update(session_factory):
+    """A keresések időkorlátja a várakozó relogint megszakíthatja."""
+
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(session_factory))
+
+        async with definition.exclusive_login():
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(definition.relogin(), timeout=0.01)
+
+        assert definition._login_in_progress is None
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_relogin_releases_waiters(session_factory):
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(session_factory))
+        definition.login_gate = asyncio.Event()
+
+        leader = asyncio.create_task(definition.relogin())
+        await definition.login_started.wait()
+
+        async def update() -> None:
+            async with definition.exclusive_login():
+                pass
+
+        update_task = asyncio.create_task(update())
+        waiter = asyncio.create_task(definition.relogin())
+        await asyncio.sleep(0)
+        leader.cancel()
+
+        await asyncio.wait_for(update_task, timeout=1)
+        with pytest.raises(AuthenticationOtherException):
+            await asyncio.wait_for(waiter, timeout=1)
+
+    asyncio.run(scenario())
+
+
+def test_restore_handles_same_cookie_name_on_multiple_domains(session_factory):
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(session_factory))
+        # Az oldal saját domainnel frissíti az adatbázisból betöltött cookie-t.
+        definition._client.cookies.set("session", "refreshed", domain="fake.invalid")
+        before = {(c.domain, c.name, c.value) for c in definition._client.cookies.jar}
+        assert len(before) == 2
+        service, db = make_service(session_factory, definition)
+
+        with pytest.raises(HTTPException):
+            await service.update_credentials(
+                INDEXER_ID,
+                IndexerCredentialsUpdate(username="old-user", password="bad"),
+            )
+        db.close()
+
+        after = {(c.domain, c.name, c.value) for c in definition._client.cookies.jar}
+        assert after == before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_filelist_login_form_does_not_deadlock(accepted):
+    """A FileList login előbb lekéri a /login.php űrlapot, ami nem session hiba."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/takelogin.php":
+            target = "/browse.php" if accepted else "/login.php"
+            return httpx.Response(302, headers={"location": target})
+        if request.url.path == "/login.php":
+            return httpx.Response(
+                200, html='<form><input name="username"><input name="validator"></form>'
+            )
+        return httpx.Response(200, html="ok")
+
+    async def scenario() -> None:
+        definition = FilelistIndexerDefinition()
+        definition._client._transport = httpx.MockTransport(handler)
+        definition._client._mounts = {}
+
+        async def login() -> None:
+            async with definition.exclusive_login():
+                await definition.login(
+                    IndexerDefinitionLogin(username="user", password="password")
+                )
+
+        if accepted:
+            await asyncio.wait_for(login(), timeout=2)
+        else:
+            with pytest.raises(AuthenticationException):
+                await asyncio.wait_for(login(), timeout=2)
+        await definition.close()
 
     asyncio.run(scenario())
