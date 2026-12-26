@@ -76,6 +76,24 @@ class IndexerClient(httpx.AsyncClient):
                 # Kérés újraindítása (az új cookie-k automatikusan bekerülnek!)
                 async with self._definition._semaphore:
                     response = await super().request(method, url, **kwargs)
+
+                # Ha a megismételt kérés is a login oldalra fut, azt nem adhatjuk
+                # vissza: üres találatnak látszana, és az üres H&R lista miatt a
+                # takarítás teljesítetlen torrenteket is törölhetne.
+                self._raise_for_auth_error(
+                    self._definition._detect_authentication_error(response)
+                )
+            case _:
+                self._raise_for_auth_error(auth_error)
+
+        return response
+
+    def _raise_for_auth_error(self, auth_error: AuthError) -> None:
+        match auth_error:
+            case AuthSessionError():
+                raise AuthenticationException(
+                    f"A(z) {self._definition.name} munkamenete lejárt, és nem sikerült megújítani."
+                )
             case AuthCredentialError(message=message):
                 raise AuthenticationException(
                     message
@@ -85,8 +103,6 @@ class IndexerClient(httpx.AsyncClient):
                 raise AuthenticationOtherException(message)
             case None:
                 pass
-
-        return response
 
 
 class BaseIndexerDefinition(ABC):

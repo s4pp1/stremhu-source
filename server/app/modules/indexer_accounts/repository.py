@@ -71,7 +71,10 @@ class IndexerAccountsRepository:
             model.password = payload.password
             model.totp_secret = payload.totp_secret
             model.cookies = payload.cookies
-            self.db.flush()
+            # Azonnal commitolunk, mert a relogin külön adatbázis-sessionből
+            # olvas, és a bejelentkezési zárolás feloldása után már az új
+            # adatokat kell látnia.
+            self.db.commit()
 
         return model
 

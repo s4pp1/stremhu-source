@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Generator
 from typing import Any, cast
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -20,8 +21,20 @@ from app.modules.indexer_definitions.exceptions import (
     AuthenticationException,
     AuthenticationOtherException,
 )
+from app.modules.indexer_definitions.integrations.bithumen import (
+    BithumenIndexerDefinition,
+)
 from app.modules.indexer_definitions.integrations.filelist import (
     FilelistIndexerDefinition,
+)
+from app.modules.indexer_definitions.integrations.huntorrent import (
+    HunTorrentIndexerDefinition,
+)
+from app.modules.indexer_definitions.integrations.insane import (
+    InsaneIndexerDefinition,
+)
+from app.modules.indexer_definitions.integrations.iptorrents import (
+    IptorrentsIndexerDefinition,
 )
 from app.modules.indexer_definitions.schemas.internal import (
     AuthError,
@@ -482,6 +495,146 @@ def test_filelist_login_form_does_not_deadlock(accepted):
         else:
             with pytest.raises(AuthenticationException):
                 await asyncio.wait_for(login(), timeout=2)
+        await definition.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("definition_class", "login_page"),
+    [
+        (InsaneIndexerDefinition, "/login.php"),
+        (BithumenIndexerDefinition, "/login.php"),
+        (HunTorrentIndexerDefinition, "/login/"),
+        (IptorrentsIndexerDefinition, "/login.php"),
+    ],
+)
+def test_expired_session_after_failed_update_skips_cleanup(
+    definition_class, login_page
+):
+    """Lejárt session mellett a H&R lekérés nem adhat üres listát, mert a
+    takarítás akkor a teljesítetlen torrenteket is törölhetné."""
+    requested = asyncio.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == login_page:
+            requested.set()
+            return httpx.Response(200, html="<form id='loginForm'></form>")
+        return httpx.Response(302, headers={"location": login_page})
+
+    async def scenario() -> None:
+        definition = definition_class(None)
+        if isinstance(definition, BithumenIndexerDefinition):
+            definition._cached_user_id = "1"
+        definition._client._transport = httpx.MockTransport(handler)
+        definition._client._mounts = {}
+
+        torrents_service = Mock()
+        service = IndexersService(
+            indexer_definitions_service=Mock(get_by_id=Mock(return_value=definition)),
+            indexer_accounts_service=Mock(),
+            torrents_service=torrents_service,
+            settings_service=Mock(),
+        )
+        cleanup = service.cleanup_torrent_by_rules(
+            cast(
+                Any,
+                Mock(
+                    indexer_id=definition.id, hit_and_run=True, keep_seed_seconds=None
+                ),
+            ),
+            cast(Any, Mock(hit_and_run=True, keep_seed_seconds=0)),
+        )
+
+        cleanup_task = asyncio.create_task(cleanup)
+        with pytest.raises(AuthenticationException):
+            async with definition.exclusive_login():
+                await asyncio.wait_for(requested.wait(), timeout=2)
+                await asyncio.sleep(0.01)
+                assert not cleanup_task.done()
+                raise AuthenticationException("Hibás új jelszó.")
+
+        await asyncio.wait_for(cleanup_task, timeout=2)
+        torrents_service.cleanup_tracker_torrents.assert_not_called()
+        await definition.close()
+
+    asyncio.run(scenario())
+
+
+def test_credentials_are_committed_before_lock_is_released(session_factory, tmp_path):
+    """A relogin külön kapcsolaton olvas, ezért itt valódi adatbázisfájl kell."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
+    Base.metadata.create_all(engine)
+    with session_factory() as db:
+        with engine.connect() as connection:
+            connection.execute(text("PRAGMA foreign_keys=OFF"))
+            table = Base.metadata.tables["indexer_accounts"]
+            row = db.execute(table.select()).mappings().one()
+            connection.execute(table.insert().values(**row))
+            connection.commit()
+    file_factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(file_factory))
+        service, db = make_service(file_factory, definition)
+
+        await service.update_credentials(
+            INDEXER_ID,
+            IndexerCredentialsUpdate(username="new-user", password="good-password"),
+        )
+        # A kérés adatbázis-sessionje még nyitva van.
+        await definition.relogin()
+        db.close()
+
+        assert [p.username for p in definition.login_payloads] == [
+            "new-user",
+            "new-user",
+        ]
+
+    asyncio.run(scenario())
+    engine.dispose()
+
+
+def test_failed_commit_restores_cookies(session_factory, monkeypatch):
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(session_factory))
+        service, db = make_service(session_factory, definition)
+
+        def fail() -> None:
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(db, "commit", fail)
+
+        with pytest.raises(RuntimeError):
+            await service.update_credentials(
+                INDEXER_ID,
+                IndexerCredentialsUpdate(username="old-user", password="good-password"),
+            )
+        db.rollback()
+        db.close()
+
+        assert definition.cookies == OLD_COOKIES
+        assert load_account(session_factory).password == "old-password"
+
+    asyncio.run(scenario())
+
+
+def test_bithumen_login_resets_cached_user_id():
+    """Fiókváltás után nem a régi felhasználó H&R listáját kell lekérni."""
+
+    async def scenario() -> None:
+        definition = BithumenIndexerDefinition(None)
+        definition._client._transport = httpx.MockTransport(
+            lambda _: httpx.Response(200, html="ok")
+        )
+        definition._client._mounts = {}
+        definition._cached_user_id = "1"
+
+        await definition.login(
+            IndexerDefinitionLogin(username="new-user", password="password")
+        )
+
+        assert definition._cached_user_id is None
         await definition.close()
 
     asyncio.run(scenario())
