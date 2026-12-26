@@ -71,7 +71,7 @@ class StorageService:
             )
             required_free = pending_bytes + max(0, extra_bytes) + status.reserve_bytes
 
-            if status.free_bytes >= required_free:
+            if status.available_bytes >= required_free:
                 return []
 
             protected |= self._relay_service.get_active_info_hashes()
@@ -84,7 +84,7 @@ class StorageService:
             ]
 
             to_delete = plan_eviction(
-                free_bytes=status.free_bytes,
+                free_bytes=status.available_bytes,
                 required_free_bytes=required_free,
                 candidates=candidates,
             )
@@ -95,12 +95,12 @@ class StorageService:
                 self._torrents_service.delete(info_hash)
                 logger.info("🧹 Helyfelszabadítás: torrent törölve (%s)", info_hash)
 
-            if status.free_bytes + freed < required_free:
+            if status.available_bytes + freed < required_free:
                 logger.warning(
                     "⚠️ Nincs elég hely: szükséges %s bájt, elérhető %s bájt, "
                     "és nincs több törölhető torrent.",
                     required_free,
-                    status.free_bytes + freed,
+                    status.available_bytes + freed,
                 )
 
             return to_delete

@@ -136,7 +136,20 @@ class IndexersService:
                 ),
             )
 
-        return self._indexer_accounts_service.update(indexer_id, payload)
+        previous = self._indexer_accounts_service.get_by_id(indexer_id)
+        previous_rules = (previous.hit_and_run, previous.keep_seed_seconds)
+
+        indexer_account = self._indexer_accounts_service.update(indexer_id, payload)
+
+        if previous_rules != (
+            indexer_account.hit_and_run,
+            indexer_account.keep_seed_seconds,
+        ):
+            # A korábbi szabály szerint törölhetőnek jelölt torrentek az új
+            # szerint védettek lehetnek: a következő takarítás jelöli újra őket.
+            self._torrents_service.clear_evictable(indexer_id)
+
+        return indexer_account
 
     async def delete(
         self,

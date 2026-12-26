@@ -1,8 +1,10 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useState } from 'react'
+import type { SubmitEventHandler } from 'react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { Button } from '@/shared/components/ui/button'
 import {
   Card,
   CardContent,
@@ -41,7 +43,7 @@ export function StorageSettings() {
   const { data: systemSettings } = useSuspenseQuery(getSystemSettings)
   const { data: storage } = useQuery(getSystemStorage)
 
-  const { mutateAsync: updateSetting } = useSystemSettingsUpdate()
+  const { mutateAsync: updateSetting, isPending } = useSystemSettingsUpdate()
 
   const savedLimitGb = systemSettings.storageLimitBytes
     ? `${Number((systemSettings.storageLimitBytes / GB).toFixed(2))}`
@@ -68,20 +70,26 @@ export function StorageSettings() {
     return { bytes: Math.round(result.data * GB), error: null }
   }, [limitGb])
 
-  // Automatikus mentés 1 mp-cel a gépelés után, mint az admin többi mezőjénél
-  useEffect(() => {
-    if (isAuto || parsed.bytes === null) return
-    if (parsed.bytes === systemSettings.storageLimitBytes) return
+  // A mező két tizedesre kerekítve mutatja a tárolt értéket, ezt nem tekintjük
+  // módosításnak.
+  const isChanged =
+    parsed.bytes !== null &&
+    parsed.bytes !== systemSettings.storageLimitBytes &&
+    limitGb.trim() !== savedLimitGb
 
-    const storageLimitBytes = parsed.bytes
-    const timeout = setTimeout(() => {
-      updateSetting({ storageLimitBytes }).catch((err: unknown) => {
-        toast.error(parseApiError(err))
-      })
-    }, 1000)
+  // Szándékosan nincs automatikus mentés: egy félig beírt korlát mentése azonnal
+  // torrentek törlését indíthatná el.
+  const handleSave: SubmitEventHandler<HTMLFormElement> = async (e) => {
+    e.preventDefault()
+    if (!isChanged || isPending) return
 
-    return () => clearTimeout(timeout)
-  }, [isAuto, parsed.bytes, systemSettings.storageLimitBytes, updateSetting])
+    try {
+      await updateSetting({ storageLimitBytes: parsed.bytes })
+      toast.success('A tárhelykorlát elmentve.')
+    } catch (err) {
+      toast.error(parseApiError(err))
+    }
+  }
 
   const handleAutoChange = async (checked: boolean) => {
     setIsAuto(checked)
@@ -162,19 +170,24 @@ export function StorageSettings() {
           </div>
           {!isAuto && (
             <Field>
-              <InputGroup>
-                <InputGroupInput
-                  placeholder={placeholder}
-                  inputMode="decimal"
-                  id="storageLimit"
-                  name="storageLimit"
-                  value={limitGb}
-                  onChange={(e) => setLimitGb(e.target.value)}
-                />
-                <InputGroupAddon align="inline-end">
-                  <InputGroupText>GB</InputGroupText>
-                </InputGroupAddon>
-              </InputGroup>
+              <form className="flex gap-2" onSubmit={handleSave}>
+                <InputGroup>
+                  <InputGroupInput
+                    placeholder={placeholder}
+                    inputMode="decimal"
+                    id="storageLimit"
+                    name="storageLimit"
+                    value={limitGb}
+                    onChange={(e) => setLimitGb(e.target.value)}
+                  />
+                  <InputGroupAddon align="inline-end">
+                    <InputGroupText>GB</InputGroupText>
+                  </InputGroupAddon>
+                </InputGroup>
+                <Button type="submit" disabled={!isChanged || isPending}>
+                  Mentés
+                </Button>
+              </form>
               {parsed.error && (
                 <FieldError errors={[{ message: parsed.error }]} />
               )}

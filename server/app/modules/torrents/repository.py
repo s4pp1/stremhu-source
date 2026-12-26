@@ -94,6 +94,15 @@ class TorrentRepository:
 
         self.db.flush()
 
+    def clear_evictable(self, indexer_id: str | None = None) -> None:
+        """Törli a törölhető jelöléseket (indexer nélkül mindenhol)."""
+        query = self.db.query(TorrentModel).filter(
+            TorrentModel.evictable_at.is_not(None)
+        )
+        if indexer_id is not None:
+            query = query.filter(TorrentModel.indexer_id == indexer_id)
+        query.update({TorrentModel.evictable_at: None}, synchronize_session=False)
+
     def find_evictable(self) -> list[TorrentModel]:
         """Törölhetőként megjelölt torrentek, a legrégebben használttal kezdve.
 

@@ -182,8 +182,8 @@ class TorrentsService:
         for torrent in torrents:
             self.delete(torrent.info_hash)
 
-    def clear_evictable(self, indexer_id: str) -> None:
-        self._torrent_repository.set_evictable(indexer_id=indexer_id, info_hashes=[])
+    def clear_evictable(self, indexer_id: str | None = None) -> None:
+        self._torrent_repository.clear_evictable(indexer_id)
 
     def parse_info_hash(self, info_hash_str: str) -> libtorrent.sha1_hash:
         sha1_hash = libtorrent.sha1_hash(bytes.fromhex(info_hash_str))

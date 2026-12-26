@@ -1,7 +1,9 @@
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends
+from sqlalchemy.orm import Session
 
+from app.common.database import get_db
 from app.modules.auth.dependencies import SessionGuard
 from app.modules.indexers.dependencies import get_indexers_service
 from app.modules.indexers.service import IndexersService
@@ -12,6 +14,7 @@ from app.modules.settings.schemas.api import (
     SystemSettingsResponse,
     SystemSettingsUpdateRequest,
 )
+from app.modules.settings.schemas.internal import SystemSettings
 from app.modules.settings.service import SettingsService
 from app.modules.storage.background_tasks import run_storage_check
 from app.modules.storage.dependencies import get_storage_service
@@ -22,6 +25,8 @@ from app.modules.system.schemas.api import SystemStatusResponse
 from app.modules.system.service import SystemService
 from app.modules.torrent_files.dependencies import get_torrent_files_service
 from app.modules.torrent_files.service import TorrentFilesService
+from app.modules.torrents.dependencies import get_torrents_service
+from app.modules.torrents.service import TorrentsService
 from app.modules.users.models import UserModel
 
 router = APIRouter(
@@ -69,13 +74,27 @@ def update_settings(
     payload: SystemSettingsUpdateRequest,
     background_tasks: BackgroundTasks,
     settings_service: Annotated[SettingsService, Depends(get_settings_service)],
+    torrents_service: Annotated[TorrentsService, Depends(get_torrents_service)],
+    db: Annotated[Session, Depends(get_db)],
     _: Annotated[UserModel, Depends(SessionGuard([UserRoleKey.ADMIN]))],
 ):
+    previous = settings_service.find_system() or SystemSettings()
     system_settings = settings_service.save_system(payload)
+
+    if (previous.hit_and_run, previous.keep_seed_seconds) != (
+        system_settings.hit_and_run,
+        system_settings.keep_seed_seconds,
+    ):
+        # A korábbi szabály szerint törölhetőnek jelölt torrentek az új szerint
+        # védettek lehetnek: a következő takarítás jelöli újra őket.
+        torrents_service.clear_evictable()
 
     # Tárhely korlát vagy seed mód változásakor azonnal ellenőrizzük a helyet,
     # nem várjuk meg az 5 percenkénti ellenőrzést.
     if payload.model_fields_set & {"storage_limit_bytes", "seed_until_space_needed"}:
+        # A háttérfeladat a `get_db` lezárása előtt, külön sessionben fut, ezért
+        # commit nélkül még a régi beállításokat és jelöléseket látná.
+        db.commit()
         background_tasks.add_task(run_storage_check)
 
     return system_settings

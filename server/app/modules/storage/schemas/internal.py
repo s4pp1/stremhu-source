@@ -26,3 +26,11 @@ class StorageStatus(BaseModel):
     # Seedben tartott, de hely esetén törölhető torrentek
     evictable_count: int
     evictable_bytes: int
+
+    @property
+    def available_bytes(self) -> int:
+        """Szabad hely a kézi korlát túllépésével csökkentve (lehet negatív).
+
+        A `free_bytes` megjelenítésre való, ezért nullánál nem kisebb. Számoláshoz
+        ez kell, különben a túllépés mértéke elveszne."""
+        return self.free_bytes - max(0, self.used_bytes - self.capacity_bytes)
