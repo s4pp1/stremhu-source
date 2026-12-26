@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from collections.abc import Generator
 from typing import Any, cast
 from unittest.mock import Mock
@@ -636,5 +637,66 @@ def test_bithumen_login_resets_cached_user_id():
 
         assert definition._cached_user_id is None
         await definition.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status_code", [403, 429, 503])
+def test_login_rejects_error_page(status_code):
+    """Hibaoldal (pl. Cloudflare) után nem írhatjuk felül a működő adatokat."""
+
+    async def scenario() -> None:
+        definition = BithumenIndexerDefinition(None)
+        definition._client._transport = httpx.MockTransport(
+            lambda _: httpx.Response(status_code, html="Just a moment...")
+        )
+        definition._client._mounts = {}
+
+        with pytest.raises(AuthenticationOtherException):
+            await definition.login(
+                IndexerDefinitionLogin(username="user", password="password")
+            )
+        await definition.close()
+
+    asyncio.run(scenario())
+
+
+def test_cancel_during_commit_keeps_client_and_database_in_sync(
+    session_factory, monkeypatch
+):
+    async def scenario() -> None:
+        definition = FakeIndexerDefinition(FakeStorage(session_factory))
+        service, db = make_service(session_factory, definition)
+        loop = asyncio.get_running_loop()
+        commit_started = asyncio.Event()
+        commit_gate = threading.Event()
+        original_commit = db.commit
+
+        def slow_commit() -> None:
+            loop.call_soon_threadsafe(commit_started.set)
+            commit_gate.wait(timeout=2)
+            original_commit()
+
+        monkeypatch.setattr(db, "commit", slow_commit)
+
+        update_task = asyncio.create_task(
+            service.update_credentials(
+                INDEXER_ID,
+                IndexerCredentialsUpdate(username="new-user", password="good-password"),
+            )
+        )
+        await asyncio.wait_for(commit_started.wait(), timeout=2)
+        update_task.cancel()
+        await asyncio.sleep(0.01)
+        assert not update_task.done()
+
+        commit_gate.set()
+        with pytest.raises(asyncio.CancelledError):
+            await update_task
+        db.close()
+
+        account = load_account(session_factory)
+        assert account.username == "new-user"
+        assert definition.cookies == account.cookies
 
     asyncio.run(scenario())

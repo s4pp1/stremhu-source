@@ -262,7 +262,7 @@ class BaseIndexerDefinition(ABC):
 
         login_token = _login_running.set(True)
         try:
-            await self._login(
+            response = await self._login(
                 IndexerDefinitionLoginPayload(
                     username=credential.username,
                     password=credential.password,
@@ -271,6 +271,13 @@ class BaseIndexerDefinition(ABC):
             )
         finally:
             _login_running.reset(login_token)
+
+        # Tiltás, Cloudflare vagy karbantartás: nem derült ki, jók-e az adatok,
+        # ezért nem tekinthetjük sikeres bejelentkezésnek.
+        if response.status_code in (403, 429) or response.is_server_error:
+            raise AuthenticationOtherException(
+                f"A(z) {self.name} jelenleg nem érhető el (HTTP {response.status_code}), próbáld újra később!"
+            )
 
         if not is_first_login and self._indexer_account_storage:
             try:

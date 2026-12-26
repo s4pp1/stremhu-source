@@ -115,16 +115,35 @@ class IndexersService:
         async with indexer_definition.exclusive_login():
             await self._login_indexer_definition(indexer_definition, credential)
 
-            return await asyncio.to_thread(
-                self._indexer_accounts_service.update_credentials,
-                indexer_id,
-                IndexerAccountCredentialsUpdate(
-                    username=credential.username,
-                    password=credential.password,
-                    totp_secret=credential.totp_secret,
-                    cookies=indexer_definition.cookies,
-                ),
+            save_task = asyncio.create_task(
+                asyncio.to_thread(
+                    self._indexer_accounts_service.update_credentials,
+                    indexer_id,
+                    IndexerAccountCredentialsUpdate(
+                        username=credential.username,
+                        password=credential.password,
+                        totp_secret=credential.totp_secret,
+                        cookies=indexer_definition.cookies,
+                    ),
+                )
             )
+
+            # A szálon futó commit nem szakítható meg, ezért a kérés
+            # megszakításakor is megvárjuk: a kliens session-jének a mentés
+            # tényleges eredményéhez kell igazodnia.
+            cancelled: asyncio.CancelledError | None = None
+            try:
+                await asyncio.shield(save_task)
+            except asyncio.CancelledError as e:
+                cancelled = e
+                await asyncio.wait({save_task})
+
+            indexer_account = save_task.result()
+
+        if cancelled is not None:
+            raise cancelled
+
+        return indexer_account
 
     async def _login_indexer_definition(
         self,
