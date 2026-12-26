@@ -55,7 +55,7 @@ export function EditIndexerCredentialsDialog(
   const confirmDialog = useConfirmDialog()
 
   const isUsernameChanged = (username: string) =>
-    username.trim() !== indexer.username
+    username.trim() !== indexer.username.trim()
 
   const { mutateAsync: updateCredentials } = useIndexerUpdateCredentials(
     indexer.indexerId,
