@@ -71,7 +71,7 @@ class BithumenIndexerDefinition(BaseIndexerDefinition):
         self,
         payload: IndexerDefinitionLoginPayload,
     ) -> httpx.Response:
-        return await self._client.post(
+        response = await self._client.post(
             self.login_path,
             data={
                 "username": payload.username,
@@ -80,6 +80,10 @@ class BithumenIndexerDefinition(BaseIndexerDefinition):
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
+
+        # Másik fiókra is válthattunk, a H&R listához az új azonosító kell.
+        self._cached_user_id = None
+        return response
 
     async def _fetch_torrents(
         self,

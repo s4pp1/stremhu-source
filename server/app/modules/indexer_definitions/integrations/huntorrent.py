@@ -142,7 +142,12 @@ class HunTorrentIndexerDefinition(BaseIndexerDefinition):
         self,
         response: httpx.Response,
     ) -> AuthError:
-        request_path = urlparse(str(response.request.url)).path
+        # Átirányításnál a response.request már a végső (/login/) kérés, ezért az
+        # eredetileg kért útvonalat az előzményekből vesszük.
+        original_request = (
+            response.history[0].request if response.history else response.request
+        )
+        request_path = urlparse(str(original_request.url)).path
 
         # A bejelentkezés JSON-nal válaszol: hibás adatoknál {"wrong": true, ...}
         # és HTTP 400, sikernél a "text" mezőben jön az átirányítás célja.

@@ -56,3 +56,8 @@ class IndexerAccountModel(Base):
         back_populates="indexer_account",
         init=False,
     )
+
+    @property
+    def has_totp(self) -> bool:
+        """Be van-e állítva 2FA (TOTP) titkos kulcs a fiókhoz."""
+        return bool(self.totp_secret)

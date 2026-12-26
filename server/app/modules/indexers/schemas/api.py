@@ -17,6 +17,7 @@ class IndexerResponse(BaseModel):
     indexer_id: str
     indexer_definition: IndexerDefinitionResponse
     username: str
+    has_totp: bool
     download_full_torrent: bool
     hit_and_run: bool | None
     keep_seed_seconds: int | None
@@ -31,6 +32,17 @@ class IndexerLoginRequest(BaseModel):
     )
 
     indexer_id: str
+    username: str
+    password: str
+    totp_secret: str | None = None
+
+
+class IndexerCredentialsUpdateRequest(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
     username: str
     password: str
     totp_secret: str | None = None

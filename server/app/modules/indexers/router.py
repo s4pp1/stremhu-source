@@ -10,11 +10,15 @@ from app.modules.indexer_definitions.schemas.api import IndexerDefinitionRespons
 from app.modules.indexer_definitions.service import IndexerDefinitionsService
 from app.modules.indexers.dependencies import get_indexers_service
 from app.modules.indexers.schemas.api import (
+    IndexerCredentialsUpdateRequest,
     IndexerLoginRequest,
     IndexerResponse,
     IndexerUpdateRequest,
 )
-from app.modules.indexers.schemas.internal import IndexerLogin
+from app.modules.indexers.schemas.internal import (
+    IndexerCredentialsUpdate,
+    IndexerLogin,
+)
 from app.modules.indexers.service import IndexersService
 from app.modules.roles.constants import UserRoleKey
 from app.modules.users.models import UserModel
@@ -96,6 +100,27 @@ async def update(
     _: Annotated[UserModel, Depends(SessionGuard([UserRoleKey.ADMIN]))],
 ):
     return await indexers_service.update(indexer_id, payload)
+
+
+@router.put(
+    "/{indexer_id}/credentials",
+    response_model=IndexerResponse,
+)
+async def update_credentials(
+    indexer_id: str,
+    payload: IndexerCredentialsUpdateRequest,
+    indexers_service: Annotated[IndexersService, Depends(get_indexers_service)],
+    _: Annotated[UserModel, Depends(SessionGuard([UserRoleKey.ADMIN]))],
+):
+    """Indexer fiók belépési adatainak módosítása (újra-bejelentkezéssel)."""
+    return await indexers_service.update_credentials(
+        indexer_id,
+        IndexerCredentialsUpdate(
+            username=payload.username,
+            password=payload.password,
+            totp_secret=payload.totp_secret,
+        ),
+    )
 
 
 @router.delete(
