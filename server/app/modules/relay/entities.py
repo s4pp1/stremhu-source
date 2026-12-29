@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -21,6 +22,8 @@ from app.common.constants import (
 )
 from app.common.logger import logger
 from app.common.torrent_info import TorrentFileInfo, TorrentInfo
+
+REANNOUNCE_COOLDOWN_SECONDS = 30.0
 
 
 class Torrent:
@@ -58,6 +61,8 @@ class Torrent:
 
         self._active_deadlines: dict[int, int] = {}
 
+        self._last_reannounce_at: float | None = None
+
         self.files: dict[int, File] = {}
 
         for file_info in torrent_info.files:
@@ -77,6 +82,11 @@ class Torrent:
 
     def priority_manager(self):
         try:
+            needs_reannounce = False
+            if self.has_active_streams:
+                status = self.torrent_handle.status()
+                needs_reannounce = status.is_finished or status.num_peers == 0
+
             if self.has_active_streams and self._current_piece_priority != PRIO_0:
                 self._update_prioritize_pieces(PRIO_0)
 
@@ -104,6 +114,9 @@ class Torrent:
                 )
                 self._active_deadlines[piece_index] = deadline
 
+            if target_deadlines and needs_reannounce:
+                self._reannounce_if_needed()
+
             if (
                 not self.has_active_streams
                 and self._current_piece_priority != self._default_piece_priority
@@ -112,6 +125,17 @@ class Torrent:
 
         except Exception:
             logger.exception("Hiba történt a prioritáskezelőben.")
+
+    def _reannounce_if_needed(self) -> None:
+        now = time.monotonic()
+        if (
+            self._last_reannounce_at is not None
+            and (now - self._last_reannounce_at) < REANNOUNCE_COOLDOWN_SECONDS
+        ):
+            return
+
+        self.torrent_handle.force_reannounce()
+        self._last_reannounce_at = now
 
     def update_default_priority(
         self,
